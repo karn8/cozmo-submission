@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+.dev.vars*
+*.pem
+*.key
+.venv/
+__pycache__/
+.pytest_cache/
+data/
+.playwright-mcp/
+.wrangler/
+node_modules/

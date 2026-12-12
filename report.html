@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Cozmo · Library claim {{ packet.sweep.id }}</title>
+  <style>
+    body { max-width: 72rem; margin: auto; padding: 2rem; color: #171f33; font: 1rem/1.45 Gilroy, "Segoe UI", sans-serif; }
+    h1, h2, p { margin: .45rem 0; }
+    h1 { font-size: 2rem; }
+    h2 { font-size: 1.25rem; margin-top: 1.8rem; break-after: avoid; }
+    a { color: #2147a6; text-underline-offset: .16em; }
+    small { display: block; color: #4c5870; font-size: .87em; }
+    main { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+    .summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 1rem;
+               border-block: 2px solid #2147a6; margin: 1.4rem 0; padding: 1rem 0; }
+    .summary strong { display: block; font-size: 1.2em; }
+    .scroll { overflow: auto; }
+    table { width: 100%; min-width: 43rem; border-collapse: collapse; font-size: .93em; }
+    th, td { text-align: left; vertical-align: top; border-bottom: 1px solid #d6deea; padding: .65rem .45rem; }
+    th { color: #2147a6; }
+    tr, li { break-inside: avoid; }
+    li { margin: .3rem 0; }
+    td:first-child { width: 26%; }
+    @media (max-width: 600px) { body { padding: 1rem; } }
+    @media print {
+      @page { size: A4 landscape; margin: 14mm; }
+      body { padding: 0; font-size: 10pt; }
+      .scroll { overflow: visible; }
+      a { color: inherit; }
+      table { min-width: 0; }
+    }
+  </style>
+</head>
+<body>
+{% set sweep = packet.sweep %}
+{% set totals = packet.totals %}
+{% set room = packet.room %}
+{% set metrics = packet.metrics %}
+{% macro number(value, unit='') -%}
+  {{ (value|string ~ unit) if value is number else '—' }}
+{%- endmacro %}
+{% macro money(value) -%}
+  {{ "{:,.2f}".format(value) if value is number else '—' }}
+{%- endmacro %}
+{% macro frame(ref) %}
+  {% if ref and ref.startswith('frames/') %}<a href="{{ ref }}">{{ ref }}</a>{% endif %}
+{% endmacro %}
+{% macro price(offer) %}
+  {% if offer and offer.url and offer.url.startswith('https://') %}
+    <strong>{{ money(offer.get('amount', offer.get('low'))) }}
+      {% if offer.get('high') != offer.get('low') %}– {{ money(offer.high) }}{% endif %}
+    </strong>
+    <small><a href="{{ offer.url }}">{{ offer.source }}</a>
+      {% if offer.get('high_url') and offer.high_url != offer.url %}
+        · <a href="{{ offer.high_url }}">{{ offer.high_source }} (high)</a>
+      {% endif %}
+      · {{ offer.country }} · {{ offer.retrieved_at[:10] }}
+    </small>
+    <small>{{ offer.condition_assumed }}</small>
+    {% if offer.get('converted') %}
+      <small>Converted from {{ offer.original_currency }} {{ money(offer.original_amount) }}
+        {% if offer.get('high_original_amount') %}– {{ money(offer.high_original_amount) }}{% endif %}
+        at <a href="{{ offer.rate_url }}">{{ offer.exchange_rate }} on {{ offer.rate_date }}</a>
+      </small>
+    {% endif %}
+  {% else %}—{% endif %}
+{% endmacro %}
+<main>
+  <h1>Cozmo · Library contents claim</h1>
+  <p>{{ sweep.country }} · {{ sweep.currency }} · {{ sweep.captured_at }} · {{ number(sweep.duration_s, ' s') }}</p>
+  <small>Walkthrough {{ sweep.id }} · {{ sweep.device }}</small>
+  <div class="summary">
+    <div>Books<strong>{{ totals.book_count }}</strong>{{ totals.books_identified }} identified · {{ totals.books_unidentified }} unidentified</div>
+    <div>Book replacement<strong>{{ money(totals.books_replacement_cost) }}</strong></div>
+    <div>Used book value<strong>{{ money(totals.books_used_value) }}</strong></div>
+    <div>Other contents · {{ packet['items']|length }} items<strong>{{ money(totals.items_replacement_cost_low) }} – {{ money(totals.items_replacement_cost_high) }}</strong></div>
+  </div>
+  <p>Amounts in {{ sweep.currency }}. Prices are asking prices. Dashes mark missing evidence. {{ totals.excluded_from_totals }} lines excluded from totals.</p>
+
+  <h2>Room measurements</h2>
+  <p>{{ room.shape or 'Shape unconfirmed' }} · {{ number(room.length_m, ' m') }} long × {{ number(room.width_m, ' m') }} wide × {{ number(room.height_m, ' m') }} high</p>
+  <p>Floor {{ number(room.floor_area_m2, ' m²') }} ({{ number(room.floor_area_ft2, ' ft²') }}) ·
+    Walls {{ number(room.wall_area_m2, ' m²') }} ({{ number(room.wall_area_ft2, ' ft²') }}) ·
+    Shelved walls {{ number(room.shelved_wall_area_m2, ' m²') }} ({{ number(room.shelved_wall_area_ft2, ' ft²') }})</p>
+  <small>{{ room.scale_method }}</small>
+  {% for name, span in room.spans.items() %}
+    <small>{{ name|replace('_', ' ')|capitalize }} · {{ number(span.distance_m, ' m') }} · {{ frame(span.frame_ref) }}</small>
+  {% endfor %}
+  {% for shelf in room.shelves %}
+    <small>Shelving · {{ shelf.width_m }} × {{ shelf.height_m }} m · {{ frame(shelf.frame_ref) }}</small>
+  {% endfor %}
+
+  <h2>Books · {{ number(totals.shelf_run_m, ' m') }} measured shelf run</h2>
+  {% if totals.get('spines_measured') is number %}
+    <small>Based on {{ totals.spines_measured }} of {{ totals.book_count }} spines.</small>
+  {% endif %}
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Title and author</th><th>Evidence</th><th>Height × thickness</th><th>Replacement</th><th>Used value</th></tr></thead>
+      <tbody>
+      {% for book in packet.books %}
+        <tr id="line-{{ book.id }}">
+          <td><strong>{{ book.title or 'Unidentified book' }}</strong><br>{{ book.author }}
+            <small>{{ [book.publisher, book.edition, book.isbn]|select|join(' · ') }}</small>
+            {% if book.get('notes') %}<small>{{ book.notes }}</small>{% endif %}
+            <small>{{ book.id[:8] }} · {{ book.status|replace('_', ' ') }}{% if book.provisional %} · provisional{% endif %}</small>
+          </td>
+          <td>{{ frame(book.frame_ref) }}
+            <small>{{ book.shelf or '' }} {% if book.position is number %}· position {{ book.position }}{% endif %}</small>
+            {% if book.id_confidence is number %}<small>Confidence {{ book.id_confidence }}</small>{% endif %}
+          </td>
+          <td>{{ number(book.spine_height_cm) }} × {{ number(book.spine_thickness_cm) }} cm</td>
+          <td>{{ price(book.replacement_cost) }}</td>
+          <td>{{ price(book.used_value) }}</td>
+        </tr>
+      {% else %}<tr><td colspan="5">No book records.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <h2>Other contents</h2>
+  <div class="scroll">
+    <table>
+      <thead><tr><th>Item</th><th>Evidence</th><th>Width × height × depth</th><th>Replacement</th></tr></thead>
+      <tbody>
+      {% for item in packet['items'] %}
+        <tr id="line-{{ item.id }}">
+          <td><strong>{{ item.description }}</strong> · {{ item.category }}
+            <small>{{ [item.brand_model, item.get('material'), item.notes]|select|join(' · ') }}</small>
+            <small>{{ item.id[:8] }} · {{ item.status|replace('_', ' ') }}{% if item.provisional %} · provisional{% endif %}</small>
+          </td>
+          <td>{{ frame(item.frame_ref) }}{% if item.confidence is number %}<small>Confidence {{ item.confidence }}</small>{% endif %}</td>
+          <td>{{ number(item.dimensions_cm.w) }} × {{ number(item.dimensions_cm.h) }} × {{ number(item.dimensions_cm.d) }} cm</td>
+          <td>{{ price(item.replacement_cost) }}</td>
+        </tr>
+      {% else %}<tr><td colspan="4">No other items recorded.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  {% if packet.get('comparison') %}
+    {% set market = packet.comparison %}
+    <h2 id="market-comparison">Book price comparison · {{ sweep.country }} and {{ market.country }}</h2>
+    <p>These second-market prices are for comparison. The claim subtotal uses the {{ sweep.currency }} estimates above.</p>
+    {% if market.get('unavailable_stores') %}<p>A retailer lookup was unavailable. Dashes indicate missing verified offers.</p>{% endif %}
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Book</th><th>Replacement ({{ sweep.currency }})</th><th>Used ({{ sweep.currency }})</th><th>Replacement ({{ market.currency }})</th><th>Used ({{ market.currency }})</th></tr></thead>
+        <tbody>
+        {% for book in packet.books if book.id in market.quotes %}
+          {% set quote = market.quotes[book.id] %}
+          <tr>
+            <td><a href="#line-{{ book.id }}">{{ book.title }}</a><small>{{ quote.reason }}</small></td>
+            <td>{{ price(book.replacement_cost) }}</td>
+            <td>{{ price(book.used_value) }}</td>
+            <td>{{ price(quote.replacement_cost) }}</td>
+            <td>{{ price(quote.used_value) }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+
+  <h2>Review queue · {{ packet.review_queue|length }}</h2>
+  {% set line_ids = (packet.books + packet['items'])|map(attribute='id')|list %}
+  <ul>
+  {% for entry in packet.review_queue %}
+    <li>
+      {% if entry.ref_id in line_ids %}<a href="#line-{{ entry.ref_id }}">{{ entry.ref_id[:8] }}</a>
+      {% else %}{{ entry.ref_id }}{% endif %}
+      · {{ entry.reason }} {{ frame(entry.get('frame_ref')) }}
+    </li>
+  {% else %}<li>No open review flags.</li>{% endfor %}
+  </ul>
+  <h2>Processing</h2>
+  <p>Detection {{ number(metrics.detection_s, ' s') }} · Measurement {{ number(metrics.measurement_s, ' s') }} ·
+    Pricing {{ number(metrics.pricing_s, ' s') }} · Time to packet {{ number(metrics.time_to_packet_s, ' s') }}</p>
+  <p>Retailer searches {{ metrics.retailer_searches }} · Estimated cost {{ number(metrics.estimated_cost_usd, ' USD') }}</p>
+  {% if metrics.get('pricing_timed_out') %}<small>Price lookup reached its time limit. Results are partial.</small>{% endif %}
+  {% if metrics.get('rates_url') %}<small>{{ metrics.cost_basis }}. <a href="{{ metrics.rates_url }}">Model rates</a></small>{% endif %}
+</main>
+</body>
+</html>

@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7fb" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <title>Room inventory · Cozmo</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/web/style.css">
+  <link rel="stylesheet" href="/web/measurements.css">
+  <script src="/web/inventory.js" defer></script>
+  <script src="/web/sweep-views.js" defer></script>
+  <script src="/web/measurements.js" defer></script>
+  <script src="/web/packet.js" defer></script>
+  <script src="/web/app.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <a class="wordmark" href="/">cozmo<span>.</span></a>
+      <span class="masthead-label">Contents claim</span>
+      <a id="last-sweep" class="last-sweep" hidden>View saved claim</a>
+    </div>
+  </header>
+  <main>
+    <div class="page-title">
+      <h1>Room inventory</h1>
+      <p>Show Cozmo around, then review what you captured.</p>
+    </div>
+
+    <div class="workspace">
+      <section class="capture" aria-labelledby="capture-heading">
+        <div class="panel-heading">
+          <h2 id="capture-heading">Guided walkthrough</h2>
+          <span class="capture-status" id="status" role="status">Ready to start</span>
+        </div>
+        <form id="settings">
+          <div class="market-field">
+            <label for="country">Country</label>
+            <select id="country" required>
+              <option value="">Select country</option>
+              <!-- country options -->
+            </select>
+          </div>
+          <div class="market-field">
+            <label for="currency">Currency</label>
+            <select id="currency" required>
+              <option value="">Select currency</option>
+              <!-- currency options -->
+            </select>
+          </div>
+          <div class="capture-actions">
+            <button id="start" type="submit" class="primary">Start walkthrough</button>
+          </div>
+          <label class="price-option"><input type="checkbox" id="auto-price" checked> Search retailer sites by item name on finish</label>
+        </form>
+        <div class="capture-stage">
+          <div class="viewfinder">
+            <img id="saved-preview" alt="Latest evidence photo" hidden>
+            <div class="viewfinder-empty" id="viewfinder-empty">
+              <span class="viewfinder-mark" aria-hidden="true"></span>
+              <p>Camera preview</p>
+              <small>Keep people and personal documents out of view.</small>
+            </div>
+          </div>
+          <div class="voice-guide" id="voice-guide" data-voice="idle">
+            <div class="voice-orb" aria-hidden="true"></div>
+            <div class="voice-copy">
+              <p class="voice-label">Voice guide</p>
+              <p id="voice-state" class="voice-state" role="status">Ready to talk</p>
+              <p id="voice-caption" class="voice-caption">Start the walkthrough and I’ll say hello.</p>
+              <p id="capture-hint" class="capture-hint" role="status" hidden></p>
+            </div>
+          </div>
+        </div>
+        <details class="conversation-panel" id="conversation-panel" open>
+          <summary>Voice conversation</summary>
+          <ol id="conversation" aria-label="Conversation"></ol>
+        </details>
+      </section>
+
+      <div class="review-panel sweep-workspace">
+        <div class="sweep-tabs" role="tablist" aria-label="Claim workspace">
+          <button id="notebook-tab" type="button" role="tab" aria-selected="true" aria-controls="notebook-view">Notebook</button>
+          <button id="evidence-tab" type="button" role="tab" aria-selected="false" aria-controls="evidence-view" tabindex="-1">Evidence</button>
+          <button id="inventory-tab" type="button" role="tab" aria-selected="false" aria-controls="inventory-view" tabindex="-1">Inventory</button>
+          <button id="packet-tab" type="button" role="tab" aria-selected="false" aria-controls="packet-view" tabindex="-1">Packet</button>
+        </div>
+
+        <section id="notebook-view" role="tabpanel" aria-labelledby="notebook-tab" tabindex="0">
+          <div class="panel-heading"><h2>Claim notes</h2></div>
+          <p id="sweep-note" class="panel-status">Camera guidance and spoken notes appear here.</p>
+          <dl class="sweep-summary">
+            <div><dt>Market</dt><dd id="notebook-market"></dd></div>
+            <div><dt>Saved frames</dt><dd id="notebook-frames">0</dd></div>
+            <div><dt>Analyzed frames</dt><dd id="notebook-analyzed">0</dd></div>
+          </dl>
+          <details id="shelf-map" class="notebook-guidance" hidden>
+            <summary>Book shelf map</summary>
+            <div id="shelf-map-rows"></div>
+          </details>
+          <section class="notebook-guidance" aria-labelledby="guidance-heading">
+            <h3 id="guidance-heading">Capture guidance</h3>
+            <p id="notebook-empty">Camera adjustments from the guide will appear here.</p>
+            <ol id="notebook-notes" class="rows"></ol>
+          </section>
+          <section id="notebook-evidence" class="notebook-guidance" aria-labelledby="recent-evidence-heading" hidden>
+            <div class="panel-heading">
+              <h3 id="recent-evidence-heading">Recent evidence</h3>
+              <button id="view-evidence" type="button">View all evidence</button>
+            </div>
+            <ul id="notebook-gallery" class="evidence-gallery notebook-gallery"></ul>
+          </section>
+        </section>
+
+        <section id="evidence-view" role="tabpanel" aria-labelledby="evidence-tab" tabindex="0" hidden>
+          <div class="panel-heading"><h2>Evidence frames</h2></div>
+          <p id="gallery-status" class="panel-status">Saved camera frames will appear here.</p>
+          <label id="gallery-filter" class="gallery-filter" hidden><input id="analyzed-only" type="checkbox"> Analyzed frames only</label>
+          <ul id="evidence-gallery" class="evidence-gallery"></ul>
+          <div class="gallery-footer"><button id="more-frames" type="button" hidden>Show earlier frames</button></div>
+          <div id="evidence" class="evidence-strip" hidden>
+            <span id="frame-count">0 frames saved</span>
+            <a id="last-frame" target="_blank" rel="noopener" hidden>Latest frame</a>
+            <a id="manifest" target="_blank" rel="noopener" hidden>Evidence manifest</a>
+            <a id="book-detections" target="_blank" rel="noopener" hidden>Frame detections</a>
+          </div>
+          <div class="spine-review" id="book-preview">
+            <div class="panel-heading">
+              <h3 id="book-heading">Detected books and items</h3>
+              <a id="book-frame" target="_blank" rel="noopener" hidden>Open frame</a>
+            </div>
+            <p id="book-status" class="panel-status" role="status">Detected books and items appear here.</p>
+            <div id="book-frame-tools" class="inventory-tools" hidden>
+              <label for="book-frame-picker">Analyzed frame</label>
+              <select id="book-frame-picker"></select>
+            </div>
+            <ul id="book-list" class="rows"></ul>
+          </div>
+        </section>
+
+        <section id="inventory-view" role="tabpanel" aria-labelledby="inventory-tab" tabindex="0" hidden>
+          <div class="panel-heading">
+            <h2 id="inventory-heading">Inventory <span id="inventory-count" class="number">0</span></h2>
+            <button id="add-item" type="button" disabled>Add item</button>
+          </div>
+          <p id="inventory-status" class="panel-status" role="status">Review detections or add an item from a saved frame.</p>
+          <div id="inventory-tools" class="inventory-tools" hidden>
+            <label>Find an item <input id="inventory-search" type="search" placeholder="Name, author, or category"></label>
+            <a id="inventory-export" target="_blank" rel="noopener" download="inventory.json">Export JSON</a>
+          </div>
+          <ul id="inventory-list" class="rows"></ul>
+          <details class="review-details" id="unidentified-inventory" hidden>
+            <summary id="unidentified-heading">Unidentified</summary>
+            <ul id="unidentified-list" class="rows"></ul>
+          </details>
+        </section>
+        <section id="packet-view" role="tabpanel" aria-labelledby="packet-tab" tabindex="0" hidden>
+          <div class="panel-heading"><h2>Claim packet</h2><button id="read-summary" hidden>Hear summary</button></div>
+          <p class="panel-status" id="packet-status" role="status">Finish documenting to prepare the claim.</p>
+          <div id="packet-details" hidden>
+            <p class="panel-status" id="summary-status" role="status"></p>
+            <dl class="sweep-summary" id="claim-totals"></dl>
+            <div class="packet-actions">
+              <a id="claim-report" target="_blank" rel="noopener">View report</a>
+              <a id="claim-json" download="claim_packet.json">JSON</a>
+              <a id="claim-zip" download="cozmo-claim.zip">Download with photos</a>
+            </div>
+            <section class="quotation" aria-labelledby="quotation-heading">
+              <div class="quotation-heading">
+                <div>
+                  <h3 id="quotation-heading">Price quotation</h3>
+                  <p id="quotation-coverage"></p>
+                </div>
+                <dl class="quotation-subtotal" id="quotation-total" hidden>
+                  <dt>Replacement subtotal</dt>
+                  <dd id="quotation-subtotal"></dd>
+                </dl>
+              </div>
+              <div class="quotation-actions">
+                <button id="price-items" class="primary">
+                  <span class="startup-spinner" id="price-spinner" aria-hidden="true" hidden></span>
+                  <span id="price-label">Check prices</span>
+                </button>
+              </div>
+              <p id="price-activity" class="quotation-note price-activity" role="status" hidden>
+                <span id="price-message"></span>
+              </p>
+              <div id="quotation-results" hidden>
+                <p id="price-coverage" class="quotation-note"></p>
+                <section class="quotation-group" aria-labelledby="quotation-room-heading">
+                  <h4 id="quotation-room-heading">Other items</h4>
+                  <ul id="quotation-room-items" class="quotation-items"></ul>
+                </section>
+                <section class="quotation-group" aria-labelledby="quotation-books-heading">
+                  <h4 id="quotation-books-heading">Books</h4>
+                  <ul id="quotation-books" class="quotation-items"></ul>
+                </section>
+                <div id="quotation-unidentified" class="quotation-actions" hidden>
+                  <button id="review-unidentified" type="button">Review unidentified entries</button>
+                </div>
+              </div>
+            </section>
+            <details class="review-details" id="book-comparison" hidden>
+              <summary>Book price comparison</summary>
+              <p id="comparison-note" class="quotation-note"></p>
+              <div class="quotation-actions"><button id="compare-books" type="button">Compare book prices</button></div>
+            </details>
+            <div id="measurements" hidden></div>
+            <details class="review-details" id="packet-review">
+              <summary id="queue-heading">Review queue</summary>
+              <ul class="rows" id="review-queue"></ul>
+            </details>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <dialog id="live-camera" aria-label="Live claim walkthrough">
+    <div class="live-preview">
+      <video id="preview" autoplay muted playsinline aria-label="Live camera preview"></video>
+      <div id="startup-status" role="status" hidden>
+        <span class="startup-spinner" aria-hidden="true"></span>
+        <span id="startup-message"></span>
+      </div>
+      <div class="camera-controls">
+        <button id="mute-mic" type="button" disabled>Mute mic</button>
+        <div id="voice-orb" class="voice-orb" aria-hidden="true"></div>
+        <button id="finish" type="button">Cancel</button>
+      </div>
+    </div>
+    <section id="live-transcript" aria-labelledby="live-transcript-heading">
+      <h2 id="live-transcript-heading">Transcript</h2>
+    </section>
+  </dialog>
+
+  <dialog id="item-dialog" aria-labelledby="item-heading">
+    <form id="item-form">
+      <div class="panel-heading">
+        <h2 id="item-heading">Add item</h2>
+        <button id="cancel-item" type="button">Cancel</button>
+      </div>
+      <label id="existing-item-field" hidden>Inventory record
+        <select id="existing-item"></select>
+      </label>
+      <label>Category
+        <select name="category" id="item-category">
+          <option value="book">Book</option>
+          <option value="shelving">Shelving</option>
+          <option value="furniture">Furniture</option>
+          <option value="electronics">Electronics</option>
+          <option value="appliance">Appliance</option>
+          <option value="lighting">Lighting</option>
+          <option value="artwork">Artwork</option>
+          <option value="decor">Decor</option>
+          <option value="other">Other</option>
+        </select>
+      </label>
+      <label>Name or title <input name="name" maxlength="300" autofocus></label>
+      <div id="book-fields" class="form-fields">
+        <label>Author <input name="author" maxlength="200"></label>
+        <label>Publisher <input name="publisher" maxlength="200"></label>
+        <label>Edition <input name="edition" maxlength="200"></label>
+      </div>
+      <div id="brand-field" class="form-fields" hidden>
+        <label>Brand or model <input name="brand_model" maxlength="200"></label>
+        <label>Material <input name="material" maxlength="100"></label>
+      </div>
+      <label>Notes <textarea name="notes" rows="2" maxlength="1000"></textarea></label>
+      <p id="print-note" class="item-evidence" hidden>Artwork goes to appraisal. For a verified print, enter only <strong>confirmed print</strong> in Notes to allow pricing.</p>
+      <label>Evidence frame <select id="item-frame-select"></select></label>
+      <p class="item-evidence"><a id="item-frame" target="_blank" rel="noopener">Open evidence frame</a></p>
+      <p id="item-error" class="field-error" role="alert"></p>
+      <div class="form-actions">
+        <button id="remove-item" class="remove" type="button" hidden>Remove item</button>
+        <button id="save-item" class="primary" type="submit">Save item</button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>
