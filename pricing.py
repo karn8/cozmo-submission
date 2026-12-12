@@ -32,7 +32,7 @@ MARKETS = {
         "appliance": ["agarolifestyle.com"],
         "decor": ["thedecorkart.com"],
         "instruments": ["www.bajaao.com"],
-        "building_sets": ["lego.in", "toycra.com"],
+        "building_sets": ["lego.in", "toycra.com", "jaimantoys.com"],
         "model_cars": ["jaimantoys.com", "scalearts.in"],
     },
     "US": {
@@ -42,12 +42,14 @@ MARKETS = {
         "electronics": ["tribit.com"],
         "appliance": ["bydash.com", "www.dreo.com"],
         "decor": ["www.feit.com"],
+        "building_sets": ["atlbrick.com"],
     },
     "GB": {
         "currency": "GBP", "book_limit": 100,
         "book": [LOVE_READING, "www.worldofbooks.com/en-gb"],
         "furniture": ["dusk.com"],
         "decor": ["dusk.com"],
+        "building_sets": ["brickabrac.co.uk"],
     },
     "AU": {
         "currency": "AUD", "book_limit": 180,
@@ -65,6 +67,9 @@ ACCESSORY_OR_PACK = re.compile(
     r"\b(?:empty box|display case for|display stand for|light(?:ing)? kit|instructions?|"
     r"stickers?|bundle|(?:twin|double|2)[ -](?:pack|cars))\b", re.I
 )
+SET_PART = re.compile(r"\b(?:box only|parts? only|empty packaging|replacement (?:part|piece|brick)|"
+                      r"(?:from|for) (?:the )?set \d{5,7})\b|\bpart\s*#", re.I)
+BACKORDER = re.compile(r"\b(?:pre[ -]?order|back[ -]?order|pre[ -]?sale)\b", re.I)
 DEPARTMENTS = {"shelving": "furniture", "lighting": "decor", "artwork": "decor"}
 
 
@@ -123,17 +128,25 @@ def search_terms(item: dict, department: str) -> str:
     return item["name"]
 
 
-def title_matches(item: dict, title: str) -> bool:
+def whole_set_listing(title: str) -> bool:
+    return not (ACCESSORY_OR_PACK.search(title) or SET_PART.search(title) or BACKORDER.search(title))
+
+
+def title_matches(item: dict, title: str, *identifiers: str) -> bool:
     name = words(item["name"])
-    if not name or SPECIAL_COPY.search(title):
+    department = department_for(item)
+    checked_title = title
+    if department in {"building_sets", "model_cars"}:
+        checked_title = re.sub(r"\bcollect(?:ible|able)s?\b", "", title, flags=re.I)
+    if not name or SPECIAL_COPY.search(checked_title):
         return False
     if item["category"] != "book":
-        department = department_for(item)
         listing = set(words(title).split())
         if department in {"building_sets", "model_cars"} and ACCESSORY_OR_PACK.search(title):
             return False
         if department == "building_sets":
-            return {"lego", set_number(item)}.issubset(listing)
+            identity = set(words(" ".join((title, *identifiers))).split())
+            return whole_set_listing(title) and {"lego", set_number(item)}.issubset(identity)
         if department == "model_cars":
             expected = model_scale(item)
             return bool(expected and expected[1] in MODEL_SCALE.findall(title)
@@ -164,6 +177,8 @@ def matches_details(item: dict, product: dict) -> bool:
 
 def condition(store: str, product: dict, variant: dict) -> str:
     label = words(variant["title"])
+    if store == "atlbrick.com":
+        return "New" if label == "new sealed" else ""
     if store.startswith("www.worldofbooks.com"):
         if "new" in label.split():
             return "New"
@@ -200,10 +215,18 @@ async def fetch_json(client, url: str, params=None, *, report_http_error=False) 
         return {}
 
 
-def available_offers(store: str, page: str, product: dict):
+def available_offers(store: str, page: str, product: dict, item: dict):
+    building_set = department_for(item) == "building_sets"
     for variant in product["variants"]:
         if not variant.get("available") or not variant.get("requires_shipping"):
             continue
+        if building_set:
+            label = " ".join([product["title"], variant["title"], *product.get("tags", [])])
+            sku = variant.get("sku") or ""
+            identifiers = (product["handle"], product.get("vendor") or "", sku, "LEGO" if store == "lego.in" else "")
+            if (BACKORDER.search(label) or variant.get("inventory_policy") == "continue"
+                    or not title_matches(item, product["title"], *identifiers)):
+                continue
         state = condition(store, product, variant)
         if not state or type(variant["price"]) is not int or variant["price"] <= 0:
             continue
@@ -224,18 +247,21 @@ async def store_offers(client, store: str, item: dict, query=None) -> list[dict]
         "resources[options][unavailable_products]": "hide",
     }, report_http_error=True)
     offers = []
-    handles = []
+    handles = {}
+    building_set = department_for(item) == "building_sets"
     for suggestion in results.get("resources", {}).get("results", {}).get("products", []):
-        if not suggestion.get("available") or not title_matches(item, suggestion["title"]):
+        handle, title = suggestion["handle"], suggestion["title"]
+        match = title_matches(item, title, handle, suggestion.get("vendor") or "")
+        if not suggestion.get("available") or not (match or building_set and whole_set_listing(title)):
             continue
-        handle = suggestion["handle"]
-        if re.fullmatch(r"[\w-]+", handle) and handle not in handles:
-            handles.append(handle)
-    for handle in handles[:3]:
-        page = f"{base}/products/{handle}"
+        if re.fullmatch(r"[\w®-]+", handle):
+            handles.setdefault(handle, match)
+    for handle in sorted(handles, key=handles.get, reverse=True)[:3]:
+        page = f"{base}/products/{quote_url(handle)}"
         product = await fetch_json(client, page + ".js")
-        if product.get("handle") == handle and title_matches(item, product["title"]) and matches_details(item, product):
-            offers.extend(available_offers(store, page, product))
+        if (product.get("handle") == handle and (building_set or title_matches(item, product["title"]))
+                and matches_details(item, product)):
+            offers.extend(available_offers(store, page, product, item))
     return offers
 
 

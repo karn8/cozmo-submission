@@ -11,7 +11,8 @@ from google.genai import errors
 import httpx
 
 from packet import lookup_prices, read_json
-from pricing import bookswagon_product, find_missing_prices, price_inventory, price_market, stores_for, title_matches
+from pricing import (bookswagon_product, find_missing_prices, price_inventory, price_market,
+                     store_offers, stores_for, title_matches)
 from retail_search import suggest_queries
 
 
@@ -143,6 +144,33 @@ class PriceLookupTest(unittest.IsolatedAsyncioTestCase):
         result = await price_inventory([incomplete], "IN", "INR")
         self.assertIn("Confirm the model and scale", result["quotes"]["car"]["reason"])
         self.assertEqual(result["searches"], 0)
+
+    async def test_lego_sku_resolves_a_listing_with_no_set_number_in_its_title(self):
+        item = {"id": "lego", "category": "other", "name": "LEGO building set", "brand_model": "12345"}
+        product = {"handle": "racing-car-lego®-set", "title": "Racing Car Collectible Display Model", "vendor": "LEGO",
+                   "variants": [
+                       {"id": 1, "title": "Default Title", "price": 499900, "sku": "12345", "available": True,
+                        "requires_shipping": True},
+                       {"id": 2, "title": "Alternate model", "price": 9900, "sku": "12346", "available": True,
+                        "requires_shipping": True},
+                       {"id": 3, "title": "Back-order", "price": 9900, "sku": "12345", "available": True,
+                        "requires_shipping": True},
+                   ]}
+
+        def retailer(request):
+            if request.url.path == "/search/suggest.json":
+                self.assertEqual(request.url.params["q"], "12345")
+                return httpx.Response(200, json={"resources": {"results": {"products": [
+                    {"handle": "empty-box-12345", "title": "LEGO Racing Car Empty Box 12345", "available": True},
+                    {"handle": product["handle"], "title": product["title"], "available": True},
+                ]}}})
+            self.assertEqual(request.url.path, "/products/racing-car-lego®-set.js")
+            return httpx.Response(200, json=product)
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(retailer)) as client:
+            offers = await store_offers(client, "jaimantoys.com", item)
+        self.assertEqual([offer["amount"] for offer in offers], [4999])
+        self.assertTrue(offers[0]["url"].endswith("?variant=1"))
 
     async def test_concurrent_requests_share_the_market_lookup(self):
         manifest = {"sweep": {"country": "IN", "currency": "INR"}}
