@@ -4,18 +4,25 @@ import asyncio
 import html
 import json
 import math
+import os
 import re
 import time
 import unicodedata
 from datetime import UTC, datetime
 from decimal import Decimal
+from urllib.parse import quote as quote_url
 
+from google import genai
+from google.genai import errors
 import httpx
 
 from inventory import is_game_media
+from retail_search import (BOOKSWAGON, BOOKSWAGON_PRODUCT, PRINT_BINDINGS, bookswagon_entries,
+                           structured_products, suggest_queries)
 
 
 LOVE_READING = "www.lovereading.co.uk"
+MORE_BOOK_STORES = {"IN": ("booksandyou.in",)}
 MARKETS = {
     "IN": {
         "currency": "INR", "book_limit": 10_000,
@@ -164,6 +171,11 @@ def condition(store: str, product: dict, variant: dict) -> str:
             return "Used, very good" if "very good" in label else "Used, good"
         return ""
     tags = {words(tag) for tag in product.get("tags", [])}
+    if store == "booksandyou.in":
+        label = words(product["title"])
+        if label.endswith(" p") or {"preloved", "pre loved"} & tags:
+            return "Used, preloved"
+        return "New" if {"new", "brand new"} & tags else ""
     if "gently used" in tags:
         return "Used, gently used"
     if store == "kitabay.com" and "new" not in tags:
@@ -205,10 +217,10 @@ def available_offers(store: str, page: str, product: dict):
         }
 
 
-async def store_offers(client, store: str, item: dict) -> list[dict]:
+async def store_offers(client, store: str, item: dict, query=None) -> list[dict]:
     base = f"https://{store}"
     results = await fetch_json(client, base + "/search/suggest.json", {
-        "q": search_terms(item, department_for(item)), "resources[type]": "product", "resources[limit]": 10,
+        "q": query or search_terms(item, department_for(item)), "resources[type]": "product", "resources[limit]": 10,
         "resources[options][unavailable_products]": "hide",
     }, report_http_error=True)
     offers = []
@@ -230,6 +242,173 @@ async def store_offers(client, store: str, item: dict) -> list[dict]:
 def plain_words(text: str) -> str:
     letters = unicodedata.normalize("NFKD", text)
     return words("".join(letter for letter in letters if not unicodedata.combining(letter)))
+
+
+def offer_record(url, title, amount, state):
+    return {"amount": amount, "source": url.split("/", 3)[2], "url": url, "listing": title,
+            "retrieved_at": datetime.now(UTC).isoformat(timespec="seconds"), "condition_assumed": state}
+
+
+def bookswagon_product(page, url):
+    isbn = url.rstrip("/").rsplit("/", 1)[-1]
+    details = next((book for book in bookswagon_entries(page, "book")
+                    if book.get("iSBN13") == isbn), None)
+    if not details or not details.get("isInStock") or details.get("binding", "").casefold() not in PRINT_BINDINGS:
+        return None
+    product = next((entry for entry in structured_products(page) if entry.get("sku") == isbn), {})
+    offer = product.get("offers")
+    if not isinstance(offer, dict) or not (
+        offer.get("priceCurrency") == "INR" and offer.get("availability") == "https://schema.org/InStock"
+        and offer.get("itemCondition") == "https://schema.org/NewCondition"
+    ):
+        return None
+    try:
+        amount = float(offer["price"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(amount) or amount <= 0:
+        return None
+    title = details["productTitle"].strip()
+    names = " ".join(details.get(f"authorName{i}") or "" for i in range(1, 6))
+    return details, names, offer_record(url, title, amount, "New")
+
+
+async def bookswagon_catalogue(client, item, query=None):
+    title = plain_words(query or item["name"]).split()
+    if not title:
+        return []
+    if len(title) == 1 and not query:
+        title.extend(plain_words(item.get("author", "")).split())
+    search = quote_url("-".join(title))
+    base = f"https://{BOOKSWAGON}"
+    try:
+        results = await client.get(f"{base}/in/search-books/{search}")
+        results.raise_for_status()
+    except httpx.HTTPError:
+        return []
+    pages = []
+    for book in bookswagon_entries(results.text, "initialBooks"):
+        if (title_matches(item, book.get("product_Title", "").strip())
+                and book.get("availability", "").casefold() == "available"
+                and book.get("binding", "").casefold() in PRINT_BINDINGS):
+            path = f"/book/{book.get('product_TitleURl', '')}/{book.get('iSBN13', '')}"
+            if BOOKSWAGON_PRODUCT.fullmatch(path):
+                pages.append((bookswagon_author_matches(item, book.get("authorName1") or ""), base + path))
+    pages.sort(key=lambda candidate: candidate[0], reverse=True)
+    return list(dict.fromkeys(page for _, page in pages))[:3]
+
+
+def bookswagon_author_matches(item, author):
+    expected = plain_words(item.get("author", ""))
+    if expected in {"unknown", "unreadable"}:
+        return True
+    return {part for part in expected.split() if len(part) > 1 and part != "and"}.issubset(plain_words(author).split())
+
+
+def bookswagon_matches(item, details, author, offer):
+    if item["category"] != "book" or not title_matches(item, offer["listing"]):
+        return False
+    edition = plain_words(item.get("edition", ""))
+    print_details = plain_words(f"{offer['listing']} {details.get('binding', '')} {details.get('edition') or ''}")
+    return bookswagon_author_matches(item, author) and (not edition or edition in print_details)
+
+
+async def bookswagon_offers(client, item, query=None):
+    offers = []
+    for page in await bookswagon_catalogue(client, item, query):
+        try:
+            response = await client.get(page, follow_redirects=False)
+            result = bookswagon_product(response.text, page) if response.is_success else None
+        except (httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError):
+            continue
+        if result and bookswagon_matches(item, *result):
+            offers.append(result[2])
+    return offers
+
+
+def missing_prices(pending):
+    return [(item, quote) for item, quote in pending if not quote["needs_appraisal"]
+            and (not quote["replacement_cost"] or (item["category"] == "book" and not quote["used_value"]))]
+
+
+async def alternate_queries(items, stats):
+    key = os.getenv("GOOGLE_API_KEY") or os.getenv("GEMINI_API_KEY")
+    if not key:
+        return {}
+    capacity = asyncio.Semaphore(3)
+    queries = {}
+
+    async def suggest(batch, gemini):
+        async with capacity:
+            if stats.get("query_model_unavailable"):
+                return
+            data = [{key: item[key] for key in ("category", "name", "author", "edition", "brand_model")
+                     if item.get(key)} for item in batch]
+            try:
+                rows, usage = await suggest_queries(gemini, data)
+            except (errors.APIError, httpx.HTTPError, TimeoutError) as exc:
+                stats["query_model_unavailable"] = getattr(exc, "code", None) or type(exc).__name__
+                return
+            stats["query_model_requests"] = stats.get("query_model_requests", 0) + 1
+            if usage:
+                stats["input_tokens"] += usage.prompt_token_count or 0
+                stats["output_tokens"] += (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
+            for index, query in rows.items():
+                item = batch[index]
+                if words(query) != words(search_terms(item, department_for(item))):
+                    queries[item["id"]] = query
+
+    try:
+        async with asyncio.timeout(35), genai.Client(vertexai=False, api_key=key).aio as gemini:
+            await asyncio.gather(*(suggest(items[i:i + 6], gemini) for i in range(0, len(items), 6)))
+    except TimeoutError:
+        stats["query_model_unavailable"] = "TimeoutError"
+    return queries
+
+
+async def find_missing_prices(client, pending, country, currency, stats):
+    source = MARKETS[country]["currency"]
+    rate = await exchange_rate(client, source, currency)
+    if rate is None:
+        return
+    queries = await alternate_queries([item for item, _ in pending], stats)
+    extra_book_stores = MORE_BOOK_STORES.get(country, ())
+    capacity = asyncio.Semaphore(6)
+    carts = {}
+
+    async def shopify_offers(store, item, query):
+        if store == LOVE_READING:
+            return await love_reading_offers(client, item, query)
+        if store not in carts:
+            carts[store] = asyncio.create_task(fetch_json(client, f"https://{store}/cart.js"))
+        if (await carts[store]).get("currency") != source:
+            return []
+        stats["searches"] += 1
+        return await store_offers(client, store, item, query)
+
+    async def lookup(item, quote):
+        query = queries.get(item["id"])
+        stores = list(stores_for(item, country)) if query else []
+        if item["category"] == "book":
+            stores.extend(extra_book_stores)
+        offers = []
+        async with capacity:
+            for store in dict.fromkeys(stores):
+                try:
+                    offers.extend(await shopify_offers(store, item, query))
+                except (httpx.HTTPError, KeyError, TypeError, ValueError, AttributeError):
+                    continue
+            if country == "IN" and item["category"] == "book" and not quote["replacement_cost"]:
+                stats["searches"] += 1
+                listings = await bookswagon_offers(client, item)
+                if not listings and query:
+                    stats["searches"] += 1
+                    listings = await bookswagon_offers(client, item, query)
+                offers.extend(listings)
+        select_offers(item, quote, [dict(offer, found_via="retailer_catalogue") for offer in offers],
+                      country, currency, rate)
+
+    await asyncio.gather(*(lookup(item, quote) for item, quote in pending))
 
 
 def love_reading_offer(item: dict, url: str, page_html: str) -> dict | None:
@@ -270,9 +449,9 @@ def love_reading_offer(item: dict, url: str, page_html: str) -> dict | None:
     return None
 
 
-async def love_reading_offers(client, item: dict) -> list[dict]:
+async def love_reading_offers(client, item: dict, query=None) -> list[dict]:
     base = f"https://{LOVE_READING}"
-    query = " ".join(part for part in (item["name"], item.get("author")) if part)
+    query = query or " ".join(part for part in (item["name"], item.get("author")) if part)
     response = await client.get(base + "/search", params={"s": query})
     response.raise_for_status()
     paths = re.findall(r'href=["\'](?:https://www\.lovereading\.co\.uk)?(/book/\d{13}/isbn/[\w-]+\.html)["\']',
@@ -325,7 +504,7 @@ def select_offers(item: dict, quote: dict, offers: list[dict], market: str, curr
                 return
             quote[field] = convert(choices[0], market, currency, rate)
         return
-    if not new or (not item.get("brand_model") and len(new) < 2):
+    if not new or (not item.get("brand_model") and len({offer["url"].split("?")[0] for offer in new}) < 2):
         return
     low = convert(new[0], market, currency, rate)
     high = convert(new[0] if item.get("brand_model") else new[-1], market, currency, rate)
@@ -402,14 +581,10 @@ async def price_inventory(items: list[dict], country: str, currency: str, *, tim
             for market in markets:
                 if market not in MARKETS:
                     continue
-                missing = []
-                for item, quote in pending.values():
-                    if quote["needs_appraisal"]:
-                        continue
-                    needs_used = item["category"] == "book" and not quote["used_value"]
-                    if not quote["replacement_cost"] or needs_used:
-                        missing.append((item, quote))
-                await price_market(client, missing, market, currency, stats)
+                await price_market(client, missing_prices(pending.values()), market, currency, stats)
+                missing = missing_prices(pending.values())
+                if market == country and missing:
+                    await find_missing_prices(client, missing, country, currency, stats)
     except TimeoutError:
         stats["timed_out"] = True
 

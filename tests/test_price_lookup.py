@@ -1,17 +1,105 @@
 import asyncio
 import json
 import unittest
+from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
-from packet import lookup_prices, read_json
+from google.genai import errors
 import httpx
 
-from pricing import price_inventory, price_market, stores_for, title_matches
+from packet import lookup_prices, read_json
+from pricing import bookswagon_product, find_missing_prices, price_inventory, price_market, stores_for, title_matches
+from retail_search import suggest_queries
+
+
+BOOK_PAGE = "https://www.bookswagon.com/book/salt-sea-ruta-sepetys/9780141347400"
+
+
+def bookswagon_page(currency="INR", binding="Paperback", stock=1):
+    book = {"iSBN13": "9780141347400", "productTitle": "Salt to the Sea", "authorName1": "Ruta Sepetys",
+            "binding": binding, "isInStock": stock}
+    product = {"@type": "Product", "sku": book["iSBN13"],
+               "offers": {"price": 354, "priceCurrency": currency, "itemCondition": "https://schema.org/NewCondition",
+                          "availability": "https://schema.org/InStock"}}
+    payload = json.dumps([1, json.dumps({"book": book})])
+    return (f"<script>self.__next_f.push({payload})</script>"
+            f'<script type="application/ld+json">{json.dumps(product)}</script>')
 
 
 class PriceLookupTest(unittest.IsolatedAsyncioTestCase):
+    async def test_query_suggestions_return_only_search_terms_for_known_rows(self):
+        response = SimpleNamespace(text=json.dumps([
+            {"index": 0, "query": "Salt to the Sea Ruta Sepetys"},
+            {"index": 1, "query": "https://example.test/book"},
+            {"index": 3, "query": "Another title"},
+        ]), usage_metadata=None)
+        gemini = SimpleNamespace(models=SimpleNamespace(generate_content=AsyncMock(return_value=response)))
+        queries, _ = await suggest_queries(gemini, [{"name": "Salt to the Sea"}, {"name": "Test"}])
+        self.assertEqual(queries, {0: "Salt to the Sea Ruta Sepetys"})
+
+    async def test_suggested_search_for_an_instrument_uses_the_verified_seller_price(self):
+        item = {"id": "keyboard", "category": "electronics", "name": "keyboard", "brand_model": "Casio CTK-7300IN"}
+        quote = {"replacement_cost": None, "used_value": None, "needs_appraisal": False}
+
+        def retailer(request):
+            self.assertEqual(request.url.host, "www.bajaao.com")
+            if request.url.path == "/cart.js":
+                return httpx.Response(200, json={"currency": "INR"})
+            if request.url.path == "/search/suggest.json":
+                self.assertEqual(request.url.params["q"], "Casio CTK 7300IN musical keyboard")
+                return httpx.Response(200, json={"resources": {"results": {"products": [
+                    {"available": True, "title": "Casio CTK-7300IN Keyboard", "handle": "casio-ctk-7300in"}
+                ]}}})
+            return httpx.Response(200, json={"handle": "casio-ctk-7300in", "title": "Casio CTK-7300IN Keyboard",
+                                             "variants": [{"id": 1, "title": "Default", "price": 2400000,
+                                                           "available": True, "requires_shipping": True}]})
+
+        stats = {"searches": 0}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(retailer)) as client:
+            with patch("pricing.alternate_queries", return_value={item["id"]: "Casio CTK 7300IN musical keyboard"}):
+                await find_missing_prices(client, [(item, quote)], "IN", "INR", stats)
+        self.assertEqual(quote["replacement_cost"]["low"], 24000)
+        self.assertEqual(quote["replacement_cost"]["source"], "www.bajaao.com")
+
+    async def test_quota_failure_uses_the_verified_indian_catalogue(self):
+        item = {"id": "book", "category": "book", "name": "Salt to the Sea", "author": "Ruta Sepetys"}
+        quote = {"replacement_cost": None, "used_value": None, "needs_appraisal": False}
+
+        def retailer(request):
+            if request.url.host == "booksandyou.in":
+                return httpx.Response(503)
+            if request.url.path.startswith("/in/search-books/"):
+                result = {"product_Title": item["name"], "product_TitleURl": "salt-sea-ruta-sepetys",
+                          "iSBN13": "9780141347400", "binding": "Paperback", "availability": "Available",
+                          "authorName1": item["author"]}
+                payload = json.dumps([1, json.dumps({"initialBooks": [result]})])
+                return httpx.Response(200, text=f"<script>self.__next_f.push({payload})</script>")
+            self.assertEqual(str(request.url), BOOK_PAGE)
+            return httpx.Response(200, text=bookswagon_page())
+
+        @asynccontextmanager
+        async def model():
+            yield None
+
+        stats = {"searches": 0, "input_tokens": 0, "output_tokens": 0}
+        quota = errors.ClientError(429, {"error": {"message": "Quota exceeded"}})
+        async with httpx.AsyncClient(transport=httpx.MockTransport(retailer)) as client:
+            with (patch.dict("os.environ", {"GOOGLE_API_KEY": "test"}),
+                  patch("pricing.genai.Client", return_value=SimpleNamespace(aio=model())),
+                  patch("pricing.suggest_queries", side_effect=quota)):
+                await find_missing_prices(client, [(item, quote)], "IN", "INR", stats)
+        self.assertEqual(stats["query_model_unavailable"], 429)
+        self.assertEqual(quote["replacement_cost"]["found_via"], "retailer_catalogue")
+        self.assertEqual(quote["replacement_cost"]["amount"], 354)
+        self.assertIsNone(quote["used_value"])
+
+    def test_catalogue_verification_requires_currency_stock_and_print_binding(self):
+        for page in (bookswagon_page(currency="USD"), bookswagon_page(binding="eBook"), bookswagon_page(stock=0)):
+            self.assertIsNone(bookswagon_product(page, BOOK_PAGE))
+
     async def test_uk_comparison_can_price_a_book_when_world_of_books_is_rate_limited(self):
         item = {"id": "book", "category": "book", "name": "Wuthering Heights", "author": "Emily Brontë"}
         quote = {"replacement_cost": None, "used_value": None}

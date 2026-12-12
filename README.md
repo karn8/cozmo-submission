@@ -53,7 +53,7 @@ Mark the full room length, width and ceiling height on calibrated views. For an 
 
 ## Prices and export
 
-**Check prices** opens the saved quotation or waits for the background search. The quotation lists room items first and books second. **Refresh prices** searches configured retailers in India, the US, the UK and Australia. Coverage varies by category. Missing offers trigger a US fallback, or a UK fallback for US walkthroughs. Currency conversion uses dated Frankfurter rates. The packet records listing links, retrieval dates and conditions. Totals include sourced amounts only.
+**Check prices** opens the saved quotation or waits for the background search. The quotation lists room items first and books second. **Refresh prices** searches configured retailers in India, the US, the UK and Australia. If the first pass leaves gaps, Gemini can suggest alternate search terms for another retailer lookup. Cozmo checks the product page for identity, stock, condition and currency before saving an offer. BooksWagon and Books and You extend Indian book coverage. Remaining gaps can trigger a foreign-market lookup. Currency conversion uses dated Frankfurter rates. The packet records listing links, retrieval dates and conditions.
 
 Special copies, high-value books and artwork go to appraisal. For a verified print enter only `confirmed print` in Notes and confirm the item. Use **Refresh prices** after edits. The comparison button looks up up to ten of the same books in the UK (or India for a UK claim) and adds a side-by-side table to the report.
 
